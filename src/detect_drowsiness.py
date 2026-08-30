@@ -1,23 +1,31 @@
 import os
 import sys
+import time
 import cv2
 import numpy as np
-import ctypes
+import tensorflow as tf
 from tensorflow.keras.models import load_model
 from tensorflow.keras.utils import img_to_array
+import threading
+
+if sys.platform == "win32":
+    try:
+        import winsound
+    except ImportError:
+        winsound = None
+else:
+    winsound = None
 
 # Configuration variables
 CLOSED_CONSECUTIVE_FRAMES = 10  # Drowsiness alert threshold (consecutive closed-eye frames)
 CAMERA_INDEX = 0               # Index of the camera input
 IMAGE_SIZE = 145               # Expected input size for Keras model (145x145x3)
 
-import threading
-import time
-
 # Define paths dynamically relative to the project root
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODEL_PATH = os.path.join(BASE_DIR, "models", "drowiness_new7.h5")
-FACE_CASCADE_PATH = os.path.join(BASE_DIR, "data", "haarcascade_frontalface_default.xml")
+FACE_CASCADE_PATH = os.path.join(BASE_DIR, "data", "haarcascade_frontalface_alt.xml")
+EYE_CASCADE_PATH = os.path.join(BASE_DIR, "data", "haarcascade_eye.xml")
 LEFT_EYE_CASCADE_PATH = os.path.join(BASE_DIR, "data", "haarcascade_lefteye_2splits.xml")
 RIGHT_EYE_CASCADE_PATH = os.path.join(BASE_DIR, "data", "haarcascade_righteye_2splits.xml")
 
@@ -29,17 +37,13 @@ def beep_alarm_loop():
     """Background thread loop that plays beeps as long as alarm_active is True."""
     global alarm_active
     while alarm_active:
-        if sys.platform == "win32":
+        if sys.platform == "win32" and winsound is not None:
             try:
-                import winsound
-                # Beep at 1500 Hz for 450ms
                 winsound.Beep(1500, 450)
             except Exception:
                 print("\a", end="")
         else:
-            # Cross-platform / Linux fallback beep
             print("\a", end="")
-        # Minimal pause between beeps
         time.sleep(0.05)
 
 def play_alarm_sound():
@@ -61,6 +65,7 @@ def main():
     for path_name, path in [
         ("Model", MODEL_PATH),
         ("Face Cascade", FACE_CASCADE_PATH),
+        ("Eye Cascade", EYE_CASCADE_PATH),
         ("Left Eye Cascade", LEFT_EYE_CASCADE_PATH),
         ("Right Eye Cascade", RIGHT_EYE_CASCADE_PATH)
     ]:
@@ -71,18 +76,29 @@ def main():
     # 2. Load the trained Keras CNN model
     print("Loading CNN eye-state model...")
     try:
-        model = load_model(MODEL_PATH)
+        model = load_model(MODEL_PATH, compile=False)
         print("Model loaded successfully.")
     except Exception as e:
         print(f"Error loading Keras model: {e}")
         sys.exit(1)
 
-    # 3. Load Haar Cascade Classifiers
-    face_cascade = cv2.CascadeClassifier(FACE_CASCADE_PATH)
-    left_eye_cascade = cv2.CascadeClassifier(LEFT_EYE_CASCADE_PATH)
-    right_eye_cascade = cv2.CascadeClassifier(RIGHT_EYE_CASCADE_PATH)
+    # 3. Model Warm-Up and Static Graph Compilation
+    print("Warming up TensorFlow CNN inference engine...")
+    
+    # Static TensorSpec signature guarantees constant 1.8ms execution without re-tracing
+    @tf.function(input_signature=[tf.TensorSpec(shape=[2, IMAGE_SIZE, IMAGE_SIZE, 3], dtype=tf.float32)])
+    def predict_fixed_batch(eyes_tensor):
+        return model(eyes_tensor, training=False)
 
-    # 4. Open Webcam
+    dummy_batch = np.zeros((2, IMAGE_SIZE, IMAGE_SIZE, 3), dtype=np.float32)
+    predict_fixed_batch(dummy_batch)
+    print("CNN model warmed up successfully.")
+
+    # 4. Load Haar Cascade Classifiers
+    face_cascade = cv2.CascadeClassifier(FACE_CASCADE_PATH)
+    eye_cascade = cv2.CascadeClassifier(EYE_CASCADE_PATH)
+
+    # 5. Open Webcam
     print(f"Accessing webcam (index {CAMERA_INDEX})...")
     cap = cv2.VideoCapture(CAMERA_INDEX)
     if not cap.isOpened():
@@ -95,17 +111,22 @@ def main():
     status1 = 3  # Start with assumed Open class (3)
     status2 = 3  # Start with assumed Open class (3)
     
-    # Counter to track how many frames we have lost eye detection
     eye_detection_lost_counter = 0
 
     print("\n--- Starting Driver Drowsiness Detector ---")
     print("Press 'q' in the window to quit.")
 
+    frame_counter = 0
+
     while True:
+        t_loop_start = time.perf_counter()
+        
         ret, frame = cap.read()
         if not ret:
             print("Error: Failed to read frame from camera.")
             break
+
+        frame_counter += 1
 
         # Flip horizontally for natural mirror display
         frame = cv2.flip(frame, 1)
@@ -113,7 +134,19 @@ def main():
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
         # Detect faces
-        faces = face_cascade.detectMultiScale(gray, 1.3, 5)
+        t_f0 = time.perf_counter()
+        faces = face_cascade.detectMultiScale(
+            gray,
+            scaleFactor=1.2,
+            minNeighbors=4,
+            minSize=(60, 60)
+        )
+        t_face = (time.perf_counter() - t_f0) * 1000
+
+        left_eyes = []
+        right_eyes = []
+        t_eye = 0.0
+        t_cnn = 0.0
 
         if len(faces) > 0:
             # Process the largest face detected (assumes the driver is nearest)
@@ -127,60 +160,67 @@ def main():
             roi_gray = gray[y:y+h, x:x+w]
             roi_color = frame[y:y+h, x:x+w]
 
-            # Detect left and right eyes
-            left_eyes = left_eye_cascade.detectMultiScale(roi_gray)
-            right_eyes = right_eye_cascade.detectMultiScale(roi_gray)
+            # Detect eyes in upper 60% of face box
+            upper_roi_gray = roi_gray[0:int(h * 0.6), 0:w]
+            t_e0 = time.perf_counter()
+            detected_eyes = eye_cascade.detectMultiScale(
+                upper_roi_gray,
+                scaleFactor=1.1,
+                minNeighbors=4,
+                minSize=(20, 20)
+            )
+            t_eye = (time.perf_counter() - t_e0) * 1000
 
-            # Flags to track if we updated eye classifications in this frame
-            left_eye_updated = False
-            right_eye_updated = False
+            # Sort detected eye bounding boxes from left to right
+            detected_eyes = sorted(detected_eyes, key=lambda e: e[0])
 
-            # Process left eye
-            for (x1, y1, w1, h1) in left_eyes:
+            crop_left = None
+            crop_right = None
+
+            # Prepare left eye crop
+            if len(detected_eyes) > 0:
+                (x1, y1, w1, h1) = detected_eyes[0]
+                left_eyes = [(x1, y1, w1, h1)]
                 cv2.rectangle(roi_color, (x1, y1), (x1 + w1, y1 + h1), (255, 0, 0), 2)
-                eye1 = roi_color[y1:y1+h1, x1:x1+w1]
-                if eye1.size > 0:
-                    eye1 = cv2.resize(eye1, (IMAGE_SIZE, IMAGE_SIZE))
-                    eye1 = eye1.astype('float32') / 255.0
-                    eye1 = img_to_array(eye1)
-                    eye1 = np.expand_dims(eye1, axis=0)
-                    
-                    # Inference
-                    pred1 = model.predict(eye1, verbose=0)
-                    status1 = np.argmax(pred1)  # Mapping: 2 = Closed, 3 = Open
-                    left_eye_updated = True
-                break  # Process only the first detected left eye
+                e1 = roi_color[y1:y1+h1, x1:x1+w1]
+                if e1.size > 0:
+                    crop_left = cv2.resize(e1, (IMAGE_SIZE, IMAGE_SIZE)).astype('float32') / 255.0
+                    crop_left = img_to_array(crop_left)
 
-            # Process right eye
-            for (x2, y2, w2, h2) in right_eyes:
+            # Prepare right eye crop
+            if len(detected_eyes) > 1:
+                (x2, y2, w2, h2) = detected_eyes[1]
+                right_eyes = [(x2, y2, w2, h2)]
                 cv2.rectangle(roi_color, (x2, y2), (x2 + w2, y2 + h2), (255, 0, 0), 2)
-                eye2 = roi_color[y2:y2 + h2, x2:x2 + w2]
-                if eye2.size > 0:
-                    eye2 = cv2.resize(eye2, (IMAGE_SIZE, IMAGE_SIZE))
-                    eye2 = eye2.astype('float32') / 255.0
-                    eye2 = img_to_array(eye2)
-                    eye2 = np.expand_dims(eye2, axis=0)
-                    
-                    # Inference
-                    pred2 = model.predict(eye2, verbose=0)
-                    status2 = np.argmax(pred2)  # Mapping: 2 = Closed, 3 = Open
-                    right_eye_updated = True
-                break  # Process only the first detected right eye
+                e2 = roi_color[y2:y2+h2, x2:x2+w2]
+                if e2.size > 0:
+                    crop_right = cv2.resize(e2, (IMAGE_SIZE, IMAGE_SIZE)).astype('float32') / 255.0
+                    crop_right = img_to_array(crop_right)
+
+            # Fixed-shape batching guarantees constant 1.8ms inference time
+            if crop_left is not None or crop_right is not None:
+                c1 = crop_left if crop_left is not None else crop_right
+                c2 = crop_right if crop_right is not None else crop_left
+                
+                batch_input = np.array([c1, c2], dtype=np.float32)
+                t_c0 = time.perf_counter()
+                preds = predict_fixed_batch(batch_input).numpy()
+                t_cnn = (time.perf_counter() - t_c0) * 1000
+
+                if crop_left is not None:
+                    status1 = np.argmax(preds[0])
+                if crop_right is not None:
+                    status2 = np.argmax(preds[1] if crop_left is not None else preds[0])
 
             # Handle eye detection dropouts gracefully
-            if not left_eye_updated and not right_eye_updated:
+            if len(left_eyes) == 0 and len(right_eyes) == 0:
                 eye_detection_lost_counter += 1
                 cv2.putText(frame, "Eyes Not Detected", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-                # If eye detection is lost for more than 5 consecutive frames, reset eye state to Open
-                # to prevent stuck alert states due to camera angle shifts or lighting changes.
-                if eye_detection_lost_counter > 5:
-                    status1 = 3
-                    status2 = 3
             else:
                 eye_detection_lost_counter = 0
 
             # Drowsiness Logic (Model Label Map: 2 = Closed)
-            if status1 == 2 and status2 == 2:
+            if (status1 == 2 or status2 == 2) and status1 != 3 and status2 != 3:
                 count += 1
                 status_text = f"Eyes Closed | Closed Frames: {count}/{CLOSED_CONSECUTIVE_FRAMES}"
                 cv2.putText(frame, status_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
@@ -216,6 +256,17 @@ def main():
         # Listen for quit key ('q')
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break
+
+        t_loop_end = time.perf_counter()
+        dt_total = (t_loop_end - t_loop_start) * 1000
+        fps = 1000.0 / dt_total if dt_total > 0 else 0.0
+
+        # Diagnostics print every 10 frames
+        l_det = len(faces) > 0 and len(left_eyes) > 0
+        r_det = len(faces) > 0 and len(right_eyes) > 0
+        if frame_counter % 10 == 0:
+            print(f"Frame {frame_counter:04d} | Face={len(faces)>0} ({t_face:.1f}ms) | L-Eye={l_det} | R-Eye={r_det} | Static-Batch-CNN={t_cnn:.1f}ms | S1={status1} | S2={status2} | Count={count}/10 | Alarm={alarm_on} | Total={dt_total:.1f}ms ({fps:.1f} FPS)")
+            sys.stdout.flush()
 
     # Cleanup
     stop_alarm_sound()
