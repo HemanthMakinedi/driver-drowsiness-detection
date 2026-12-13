@@ -25,7 +25,7 @@ Drowsy driving is a major cause of road accidents worldwide. A system that can a
                       │
                       ▼
              Eye Region Detection
-      (Left & Right Eye Haar Cascades)
+         (Generic Eye Haar Cascade)
                       │
                       ▼
          Pre-processing (Resize, Normalize)
@@ -40,8 +40,8 @@ Drowsy driving is a major cause of road accidents worldwide. A system that can a
         (Index 2 = Closed, 3 = Open)
                       │
                       ▼
-       Consecutive Closed-Eye Frame Logic
-    (Counter triggers warning after 10 frames)
+       Closed-Eye Frame Counter
+    (Warning threshold: 10; counter decays when eyes reopen)
                       │
                       ▼
        Drowsiness Warning & Audible Alarm
@@ -106,7 +106,7 @@ The neural network is structured as follows:
 ## Configuration
 Important configuration parameters can be found at the top of `src/detect_drowsiness.py`:
 ```python
-CLOSED_CONSECUTIVE_FRAMES = 10  # Number of consecutive closed-eye frames to trigger alarm
+CLOSED_CONSECUTIVE_FRAMES = 10  # Counter threshold for triggering the alarm
 CAMERA_INDEX = 0               # Index of the camera input device
 IMAGE_SIZE = 145               # Expected input dimensions for model
 ```
@@ -136,15 +136,15 @@ IMAGE_SIZE = 145               # Expected input dimensions for model
    python src/detect_drowsiness.py
    ```
 2. **Alert Trigger**:
-   * If both eyes are detected as Closed (`class == 2`) for 10 consecutive frames, a red alert banner "DROWSINESS ALERT!!! WAKE UP!" is drawn, and a warning alarm beep plays in a background thread.
-   * As soon as eyes are opened, the alarm beep stops playing.
+   * When the eye-state logic accumulates a closed-eye counter of 10, a red alert banner "DROWSINESS ALERT!!! WAKE UP!" is drawn and a warning beep plays in a background thread.
+   * When the eye-state condition is no longer met, the counter decreases by one per processed frame. The alarm stops when the counter reaches zero; it does not necessarily stop on the first frame where eyes are detected as open.
 3. **To Quit**:
    Press **'q'** in the video feed window to stop the webcam feed and exit.
 
 ---
 
 ## Running Unit Tests
-To run the automated test suite and verify model structure/inference:
+To run the automated test suite and verify that the model file exists, loads with the expected input/output shapes, and produces a valid-shaped prediction on a dummy input:
 ```bash
 python -m pytest
 ```
@@ -153,7 +153,7 @@ python -m pytest
 
 ## Robustness Features
 * **Face Dropout Handling**: If no face is detected, the counter is reset to zero and the alarm is silenced instantly to avoid stuck alert states.
-* **Eye Dropout Handling**: If a face is detected but eyes cannot be found (common in low light or extreme head tilts), the system keeps the last state for up to 5 frames before resetting, preventing infinite false alarms.
+* **Eye Detection Feedback**: If a face is detected but no eyes are found, the UI displays an "Eyes Not Detected" message. The current script increments an eye-detection-loss counter but does not use it to reset the eye-state counter after a fixed number of frames; prolonged eye-detection loss can therefore leave the previous eye-state values in use.
 * **Non-blocking Audio**: Plays a warning beep on a background thread utilizing native system call interfaces (e.g. `winsound` on Windows), eliminating sluggish video frames.
 
 ---
@@ -189,4 +189,4 @@ The team cleaned, debugged, and optimized the base repository for academic submi
 * **Structure Organization**: Reorganized flat scripts and loose Haar Cascade XMLs into structured directories (`src/`, `data/`, `models/`, `tests/`).
 * **dropout Fail-safes**: Resolved critical face and eye detection dropouts that previously caused the alert loop to freeze or trigger false alarms.
 * **Audio Refactoring**: Replaced the original unverified MP3 files and external dependency crashes with a native, non-blocking background beep thread (`winsound` on Windows / system beep on Linux) that does not bottleneck camera framerates.
-* **Automated Testing**: Created a pytest-based model validation suite to ensure Keras layer specifications are verified at startup.
+* **Automated Testing**: Added pytest checks for model-file presence, model loading, expected input/output shapes, and a dummy-input forward pass. These tests do not measure real-world webcam detection accuracy.
