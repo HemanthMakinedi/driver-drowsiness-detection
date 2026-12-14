@@ -219,6 +219,16 @@ def main():
             else:
                 eye_detection_lost_counter = 0
 
+            # Do not reuse a previous eye-state prediction when both eyes disappear.
+            # Stale predictions can otherwise keep the drowsiness counter active.
+            if len(left_eyes) == 0 and len(right_eyes) == 0:
+                status1 = 3
+                status2 = 3
+                count = 0
+                if alarm_on:
+                    alarm_on = False
+                    stop_alarm_sound()
+
             # Drowsiness Logic (Model Label Map: 2 = Closed)
             if (status1 == 2 or status2 == 2) and status1 != 3 and status2 != 3:
                 count += 1
