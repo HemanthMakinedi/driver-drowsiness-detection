@@ -40,3 +40,14 @@ def test_model_inference():
     # Check softmax sum is close to 1.0
     prob_sum = np.sum(pred[0])
     assert np.isclose(prob_sum, 1.0, atol=1e-5), f"Softmax probabilities sum to {prob_sum}, expected 1.0"
+
+
+def test_missing_eye_invalidates_its_stale_prediction_and_closed_streak():
+    from src.detect_drowsiness import reset_missing_eye_states
+
+    # Right eye disappears: do not carry its previous closed prediction forward.
+    assert reset_missing_eye_states(True, False, 2, 2, 12) == (2, 3, 0)
+    # Left eye disappears: do not carry its previous closed prediction forward.
+    assert reset_missing_eye_states(False, True, 2, 2, 12) == (3, 2, 0)
+    # Both eyes visible: preserve current predictions and streak.
+    assert reset_missing_eye_states(True, True, 2, 2, 7) == (2, 2, 7)
