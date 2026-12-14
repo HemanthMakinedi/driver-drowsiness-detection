@@ -68,9 +68,11 @@ driver-drowsiness-detection/
 ├── README.md
 ├── LICENSE
 ├── data/
-│   ├── haarcascade_frontalface_default.xml   # Face Haar cascade
-│   ├── haarcascade_lefteye_2splits.xml       # Left eye Haar cascade
-│   └── haarcascade_righteye_2splits.xml      # Right eye Haar cascade
+│   ├── haarcascade_frontalface_alt.xml       # Face cascade loaded by the script
+│   ├── haarcascade_eye.xml                   # Eye cascade loaded by the script
+│   ├── haarcascade_frontalface_default.xml   # Additional face cascade asset
+│   ├── haarcascade_lefteye_2splits.xml       # Required asset checked at startup
+│   └── haarcascade_righteye_2splits.xml      # Required asset checked at startup
 ├── models/
 │   └── drowiness_new7.h5                     # Trained Keras CNN model weights
 ├── src/
@@ -153,7 +155,7 @@ python -m pytest
 
 ## Robustness Features
 * **Face Dropout Handling**: If no face is detected, the counter is reset to zero and the alarm is silenced instantly to avoid stuck alert states.
-* **Eye Detection Feedback**: If a face is detected but no eyes are found, the UI displays an "Eyes Not Detected" message. The current script increments an eye-detection-loss counter but does not use it to reset the eye-state counter after a fixed number of frames; prolonged eye-detection loss can therefore leave the previous eye-state values in use.
+* **Eye Detection Feedback**: If a face is detected but neither eye is found, the UI displays an "Eyes Not Detected" message. The script resets both eye-state predictions to the Open class, clears the closed-eye counter, and stops an active alarm immediately. It does not reuse stale eye predictions while both eyes are missing. The left/right eye cascade files are checked for existence at startup, while the generic `haarcascade_eye.xml` classifier is the one loaded for eye detection.
 * **Non-blocking Audio**: Plays a warning beep on a background thread utilizing native system call interfaces (e.g. `winsound` on Windows), eliminating sluggish video frames.
 
 ---
