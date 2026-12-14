@@ -60,6 +60,17 @@ def stop_alarm_sound():
     global alarm_active
     alarm_active = False
 
+def reset_missing_eye_states(left_detected, right_detected, status1, status2, count):
+    """Invalidate predictions and the closed-eye streak when either eye is not visible."""
+    if not left_detected:
+        status1 = 3
+    if not right_detected:
+        status2 = 3
+    if not left_detected or not right_detected:
+        count = 0
+    return status1, status2, count
+
+
 def main():
     # 1. Verification of assets
     for path_name, path in [
@@ -219,15 +230,14 @@ def main():
             else:
                 eye_detection_lost_counter = 0
 
-            # Do not reuse a previous eye-state prediction when both eyes disappear.
-            # Stale predictions can otherwise keep the drowsiness counter active.
-            if len(left_eyes) == 0 and len(right_eyes) == 0:
-                status1 = 3
-                status2 = 3
-                count = 0
-                if alarm_on:
-                    alarm_on = False
-                    stop_alarm_sound()
+            # Never reuse an eye-state prediction after that eye disappears.
+            # Require both eyes in the current frame before counting closed-eye frames.
+            status1, status2, count = reset_missing_eye_states(
+                bool(left_eyes), bool(right_eyes), status1, status2, count
+            )
+            if (not left_eyes or not right_eyes) and alarm_on:
+                alarm_on = False
+                stop_alarm_sound()
 
             # Drowsiness Logic (Model Label Map: 2 = Closed)
             if (status1 == 2 or status2 == 2) and status1 != 3 and status2 != 3:
