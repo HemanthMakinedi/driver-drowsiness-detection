@@ -51,3 +51,15 @@ def test_missing_eye_invalidates_its_stale_prediction_and_closed_streak():
     assert reset_missing_eye_states(False, True, 2, 2, 12) == (3, 2, 0)
     # Both eyes visible: preserve current predictions and streak.
     assert reset_missing_eye_states(True, True, 2, 2, 7) == (2, 2, 7)
+
+
+def test_alarm_worker_exits_when_stop_event_is_set():
+    import threading
+    from src.detect_drowsiness import beep_alarm_loop
+
+    stop_event = threading.Event()
+    stop_event.set()
+    worker = threading.Thread(target=beep_alarm_loop, args=(stop_event,))
+    worker.start()
+    worker.join(timeout=1)
+    assert not worker.is_alive()
