@@ -29,36 +29,50 @@ EYE_CASCADE_PATH = os.path.join(BASE_DIR, "data", "haarcascade_eye.xml")
 LEFT_EYE_CASCADE_PATH = os.path.join(BASE_DIR, "data", "haarcascade_lefteye_2splits.xml")
 RIGHT_EYE_CASCADE_PATH = os.path.join(BASE_DIR, "data", "haarcascade_righteye_2splits.xml")
 
-# Module-level control for background beep thread
-alarm_active = False
+# Module-level control for the background beep worker
+_alarm_stop_event = threading.Event()
+_alarm_lock = threading.Lock()
 alarm_thread = None
 
-def beep_alarm_loop():
-    """Background thread loop that plays beeps as long as alarm_active is True."""
-    global alarm_active
-    while alarm_active:
+def beep_alarm_loop(stop_event=None):
+    """Play warning beeps until the supplied stop event is set."""
+    stop_event = stop_event or _alarm_stop_event
+    while not stop_event.is_set():
         if sys.platform == "win32" and winsound is not None:
             try:
                 winsound.Beep(1500, 450)
             except Exception:
-                print("\a", end="")
+                print("\\a", end="")
         else:
-            print("\a", end="")
-        time.sleep(0.05)
+            print("\\a", end="")
+        stop_event.wait(0.05)
 
 def play_alarm_sound():
-    """Start the alarm beep loop in a background thread if not already active."""
-    global alarm_active, alarm_thread
-    if not alarm_active:
-        alarm_active = True
-        alarm_thread = threading.Thread(target=beep_alarm_loop)
-        alarm_thread.daemon = True
+    """Start at most one alarm worker; reap a previous stopped worker first."""
+    global alarm_thread
+    with _alarm_lock:
+        if alarm_thread is not None and alarm_thread.is_alive():
+            return
+        _alarm_stop_event.clear()
+        alarm_thread = threading.Thread(
+            target=beep_alarm_loop,
+            args=(_alarm_stop_event,),
+            name="drowsiness-alarm",
+            daemon=True,
+        )
         alarm_thread.start()
 
 def stop_alarm_sound():
-    """Stop the alarm beep loop thread."""
-    global alarm_active
-    alarm_active = False
+    """Signal and join the alarm worker to avoid overlapping restarts."""
+    global alarm_thread
+    with _alarm_lock:
+        worker = alarm_thread
+        _alarm_stop_event.set()
+    if worker is not None and worker is not threading.current_thread():
+        worker.join(timeout=1.0)
+    with _alarm_lock:
+        if alarm_thread is worker and (worker is None or not worker.is_alive()):
+            alarm_thread = None
 
 def reset_missing_eye_states(left_detected, right_detected, status1, status2, count):
     """Invalidate predictions and the closed-eye streak when either eye is not visible."""
